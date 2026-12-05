@@ -1,0 +1,157 @@
+# TM-AM2 ability-matching routing table.
+# Edit this file when new models ship (run `bin/tm models --check` to see
+# models the local CLIs know about that are not listed here yet).
+#
+# cost tiers (relative quota burn inside a subscription window):
+#   premium  - burns the window fast; use only for judgment (planning, hard bugs, review)
+#   standard - workhorse coding
+#   cheap    - bulk labor, docs, tests, probes
+#   external - not callable from box scripts (orchestrator-only)
+#
+# A chain is tried top to bottom. First pass takes the first entry whose
+# vendor/model is "ok"; second pass accepts "soft" ones (premium model while
+# weekly usage is ahead of pace, or 5h window above soft_pct). Cooling
+# vendors/models are skipped until their reset time.
+
+version: 1
+updated: 2026-09-28  # + Cursor CLI as box-side vendor
+
+defaults:
+  cooldown_hours: 5          # used when a limit error carries no reset time
+  max_heavy_procs: 2         # box has 16GB RAM, no swap: at most 2 codex/claude CLIs at once
+  writer_timeout_min: 25
+  review_timeout_min: 10
+  test_timeout_min: 10
+  max_fix_rounds: 2
+  max_attempts_per_step: 3   # model attempts (fallbacks) per writer/review step
+  max_diff_chars: 60000
+
+vendors:
+  codex:
+    bin: ~/.local/bin/codex
+    plan: plus               # example; refresh from `codex app-server` account/rateLimits/read
+    windows: [five_hour, weekly]
+    hard_pct: 97             # treat window as exhausted at this % used (avoid stranding a run mid-task)
+    soft_pct: 80             # above this, premium models are deprioritised
+    pace_margin_pct: 15      # weekly used% > elapsed% + margin => premium is "soft"
+    sandbox_write: workspace-write
+    sandbox_review: read-only
+    sandbox_writable_roots: [~/.cache/uv]   # extra writable dirs for the writer sandbox (uv needs its cache lock)
+  claude:
+    bin: ~/.local/bin/claude-sub   # subscription OAuth wrapper; never use ANTHROPIC_API_KEY
+    plan: pro
+    windows: [five_hour, seven_day]
+    hard_pct: 97
+    soft_pct: 80
+    pace_margin_pct: 15
+  cursor:
+    bin: ~/.local/bin/agent  # Cursor CLI (`agent -p`), logged-in account (Pro); never CURSOR_API_KEY
+    plan: pro
+    kind: cli                # box-side vendor; cursor:cloud-agent stays an orchestrator-only handoff (cost: external)
+    sandbox_write: enabled   # writer runs `--force --sandbox enabled`; reviewer runs `--mode ask` (read-only)
+    cooldown_hours: 24       # monthly pool: a limit error without reset time cools Cursor for a day
+    # Pro plan pools: Cursor's own models (Auto / Composer) draw from the included pool; third-party models
+    # (Claude, GPT, Gemini) bill the API-priced pool, so they sit low in chains. Plan usage: `bin/quota probe` reads cursor.com/api/usage-summary (hourly, read-only, CLI login) -> monthly window.
+
+models:
+  # --- OpenAI via Codex CLI (slugs from ~/.codex/models_cache.json) ---
+  codex:gpt-6-astra:   {cost: premium,  efforts: [low, medium, high, xhigh, max, ultra], note: "frontier; Plus gets only ~5-45 local msgs/5h"}
+  codex:gpt-6-sol:     {cost: standard, efforts: [low, medium, high, xhigh, max, ultra], note: "workhorse coding; ~15-150 msgs/5h on Plus"}
+  codex:gpt-6-luna:    {cost: cheap,    efforts: [low, medium, high, xhigh, max], note: "fast/cheap; ~350-3000 msgs/5h on Plus"}
+  codex:gpt-5.6-sol:   {cost: standard, efforts: [low, medium, high, xhigh, max, ultra], note: "older complex-work model"}
+  codex:gpt-5.6-terra: {cost: standard, efforts: [low, medium, high, xhigh, max, ultra], note: "older balanced"}
+  codex:gpt-5.6-luna:  {cost: cheap,    efforts: [low, medium, high, xhigh, max], note: "older fast"}
+  codex:gpt-5.5:       {cost: standard, efforts: [low, medium, high, xhigh], note: "retires 2026-10-14; do not route"}
+  # --- Anthropic via Claude Code (aliases resolve to latest) ---
+  claude:opus:   {cost: premium,  efforts: [low, medium, high, xhigh, max], note: "Opus 5.5 class; ~5x Sonnet burn"}
+  claude:sonnet: {cost: standard, efforts: [low, medium, high, xhigh, max], note: "Sonnet 5.5 class"}
+  claude:haiku:  {cost: cheap,    efforts: [low, medium, high], note: "Haiku 4.5; probes, docs, triage"}
+  claude:fable:  {cost: premium,  efforts: [high, max], note: "not included on Pro (usage credits only); Max plans: 50% of weekly. Keep out of chains on Pro"}
+  # --- Cursor CLI (`agent models`); effort is part of the model name ---
+  cursor:composer-2.5:                  {cost: cheap,    note: "Cursor's own model; included pool; fast bulk writer"}
+  cursor:cursor-grok-4.6-medium:        {cost: cheap,    note: "Cursor-hosted Grok; bulk writer (pool attribution unverified)"}
+  cursor:cursor-grok-4.6-high:          {cost: standard, note: "Cursor-hosted Grok; fallback reviewer (different family)"}
+  cursor:claude-sonnet-5-thinking-high: {cost: standard, note: "third-party via Cursor: API-priced pool, low priority"}
+  cursor:gpt-5.6-sol-high:              {cost: standard, note: "third-party via Cursor: API-priced pool, low priority"}
+  cursor:claude-opus-5-thinking-high:   {cost: premium,  note: "third-party via Cursor: API-priced pool, last resort for judgment"}
+  cursor:cloud-agent: {cost: external, note: "Grok Bot launches a Cursor cloud agent with any Cursor model; box scripts return a handoff"}
+
+task_types:
+  architecture:
+    description: "architecture, planning, design docs, breaking goals into tasks"
+    chain:
+      - {vendor: codex,  model: gpt-6-astra, effort: high}
+      - {vendor: claude, model: opus,        effort: high}
+      - {vendor: codex,  model: gpt-6-sol,   effort: xhigh}
+      - {vendor: claude, model: sonnet,      effort: high}
+      - {vendor: cursor, model: claude-opus-5-thinking-high}
+      - {vendor: cursor, model: cloud-agent}
+  hard_debug:
+    description: "hard debugging, flaky/complex failures, concurrency, perf"
+    chain:
+      - {vendor: codex,  model: gpt-6-sol,   effort: xhigh}
+      - {vendor: claude, model: opus,        effort: high}
+      - {vendor: codex,  model: gpt-6-astra, effort: high}
+      - {vendor: claude, model: sonnet,      effort: xhigh}
+      - {vendor: cursor, model: gpt-5.6-sol-high}
+      - {vendor: cursor, model: cloud-agent}
+  bulk_coding:
+    description: "feature implementation with clear spec, CRUD, glue code"
+    chain:
+      - {vendor: codex,  model: gpt-6-sol,  effort: medium}
+      - {vendor: claude, model: sonnet,     effort: medium}
+      - {vendor: cursor, model: composer-2.5}
+      - {vendor: codex,  model: gpt-6-luna, effort: high}
+      - {vendor: claude, model: haiku,      effort: high}
+      - {vendor: cursor, model: cursor-grok-4.6-medium}
+      - {vendor: cursor, model: claude-sonnet-5-thinking-high}
+      - {vendor: cursor, model: cloud-agent}
+  cross_review:
+    description: "adversarial review of another vendor's diff (router removes the writer's vendor)"
+    chain:
+      - {vendor: claude, model: opus,        effort: medium}
+      - {vendor: codex,  model: gpt-6-astra, effort: medium}
+      - {vendor: claude, model: sonnet,      effort: high}
+      - {vendor: codex,  model: gpt-6-sol,   effort: high}
+      - {vendor: cursor, model: cursor-grok-4.6-high}
+  tests_docs:
+    description: "tests, refactors with tests green, docs, READMEs, typing, lint fixes"
+    chain:
+      - {vendor: codex,  model: gpt-6-luna, effort: medium}
+      - {vendor: claude, model: haiku,      effort: medium}
+      - {vendor: cursor, model: composer-2.5}
+      - {vendor: codex,  model: gpt-6-sol,  effort: low}
+      - {vendor: claude, model: sonnet,     effort: low}
+      - {vendor: cursor, model: cursor-grok-4.6-medium}
+  research:
+    description: "read docs/web, compare options, write a findings note (artifact = markdown file)"
+    chain:
+      - {vendor: claude, model: sonnet,     effort: high}
+      - {vendor: codex,  model: gpt-6-sol,  effort: medium}
+      - {vendor: claude, model: haiku,      effort: high}
+      - {vendor: cursor, model: composer-2.5}
+      - {vendor: cursor, model: cloud-agent}
+  smoke:
+    description: "trivial pipeline self-test; keep token use minimal"
+    chain:
+      - {vendor: codex,  model: gpt-6-luna, effort: low}
+      - {vendor: claude, model: haiku,      effort: low}
+      - {vendor: cursor, model: composer-2.5}
+  smoke_review:
+    description: "reviewer chain for smoke tasks"
+    chain:
+      - {vendor: claude, model: haiku,      effort: low}
+      - {vendor: codex,  model: gpt-6-luna, effort: low}
+      - {vendor: cursor, model: composer-2.5}
+
+# Which review chain a writer task type uses (default: cross_review).
+review_chain:
+  smoke: smoke_review
+
+# GitHub visibility (lib/tmvis.py): projects whose finished task branches are published.
+# done -> push tm/<id> + DRAFT PR into `base` (stacked on the parent task's branch while its PR is unmerged);
+# blocked -> push tm/<id> only. Never merges, never pushes base branches, never force-pushes.
+# Confirm the target repo's CI/deploy ignores bot branches and draft PRs before enabling.
+# Replace the example below with your own project, or leave publish empty.
+publish:
+  example: {repo: your-org/your-repo, base: main}

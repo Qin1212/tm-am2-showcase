@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# bin/cycle [--task ID]  one full write -> cross-vendor review -> fix -> test -> commit cycle
+exec "$(dirname "$(readlink -f "$0")")/tm" cycle "$@"

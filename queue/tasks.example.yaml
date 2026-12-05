@@ -1,0 +1,17 @@
+# TM-AM2 task queue. Copy this file to queue/tasks.yaml (gitignored) and edit,
+# or use `bin/tm queue add ...`.
+# status: proposed | ready | in_progress | needs_review | done | blocked | vetoed | handoff
+# type: one of config/models.yaml task_types. priority: P0 (highest) .. P3.
+
+- id: example-001
+  project: example
+  workdir: /path/to/your/repo
+  title: "Example task: add a README section"
+  goal: Demonstrate a small, testable documentation change.
+  type: tests_docs
+  priority: P2
+  status: ready
+  acceptance:
+    - "A short new section is added to the project README"
+    - "Existing tests still pass"
+  test_cmd: "true"

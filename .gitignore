@@ -1,0 +1,17 @@
+# runtime state lives in $TM_HOME (~/.tm-am2) by default; keep local state out of git
+state/
+.tm-am2/
+state-backup/
+STATUS.md
+STATUS.md.tmp*
+queue/tasks.yaml
+queue/feedback.md
+plans/goal-plan.md
+projects/*
+!projects/example.md
+reports/daily/*
+!reports/daily/.gitkeep
+*.pyc
+__pycache__/
+*.log
+.pytest_cache/

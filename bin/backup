@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Back up queue, plans, reports and a copy of runtime state (ledger/cycles/state; no secrets, no logs) to GitHub.
+set -euo pipefail
+repo=$(dirname "$(dirname "$(readlink -f "$0")")")
+home=${TM_HOME:-$HOME/.tm-am2}
+cd "$repo"
+mkdir -p state-backup
+for f in ledger.jsonl cycles.jsonl state.json publish.json; do [[ -f "$home/$f" ]] && cp "$home/$f" state-backup/; done
+git add -A queue plans reports state-backup config projects docs SKILL.md README.md bin lib 2>/dev/null || true
+if ! git diff --cached --quiet; then
+  git commit -q -m "tm-am2 backup $(date '+%Y-%m-%d %H:%M %Z')"
+fi
+if git remote get-url origin >/dev/null 2>&1; then
+  git pull -q --rebase origin "$(git rev-parse --abbrev-ref HEAD)" 2>/dev/null || true
+  git push -q origin HEAD && echo "backup pushed: $(git rev-parse --short HEAD)"
+fi

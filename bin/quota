@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# bin/quota status|probe [--force]|cursor [--force]|ledger|cooldown <key> --hours N|clear <key>|json
+exec "$(dirname "$(readlink -f "$0")")/tm" quota "${@:-status}"

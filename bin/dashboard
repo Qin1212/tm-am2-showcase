@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# bin/dashboard [DISPLAY]  (re)create tmux session tm-ceo (CEO feed | worker output | queue+quota panel)
+# and show it in a large-font terminal window on the box desktop. Idempotent; safe while a tick runs (read-only).
+set -uo pipefail
+here=$(dirname "$(readlink -f "$0")")
+disp=${1:-${DISPLAY:-:1}}
+tmux has-session -t tm-ceo 2>/dev/null || {
+  tmux new-session -d -s tm-ceo -x 200 -y 50 -n ceo "$here/tm watch --history 4; bash"
+  tmux set -t tm-ceo -g mouse on
+  tmux set -t tm-ceo -g history-limit 20000
+  tmux set -t tm-ceo -g pane-border-status top
+  tmux set -t tm-ceo -g pane-border-format ' #{pane_title} '
+  tmux select-pane -t tm-ceo:0.0 -T 'CEO 调度流 (tm watch)'
+  tmux split-window -h -t tm-ceo:0.0 -p 45 "$here/tm watch --worker; bash"
+  tmux select-pane -t tm-ceo:0.1 -T '工人实时输出 (tm watch --worker)'
+  tmux split-window -v -t tm-ceo:0.1 -p 38 "watch -c -t -n 30 $here/tm watch --panel"
+  tmux select-pane -t tm-ceo:0.2 -T '队列 + 配额 (每30秒)'
+  tmux select-pane -t tm-ceo:0.0
+}
+if ! pgrep -f 'xfce4-terminal.*--title=TM-AM2' >/dev/null; then
+  DISPLAY=$disp setsid nohup xfce4-terminal --disable-server --title="TM-AM2 CEO 实时看板" --maximize \
+    --hide-menubar --hide-toolbar --hide-scrollbar --font="Noto Sans Mono CJK SC 10" \
+    -x tmux attach -t tm-ceo >/dev/null 2>&1 &
+fi
+echo "tmux session tm-ceo ready on DISPLAY=$disp (reattach: tmux attach -t tm-ceo)"

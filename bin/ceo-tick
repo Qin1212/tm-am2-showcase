@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# One CEO tick (what the scheduled routine runs):
+#   refresh quota -> sync project clones -> run up to $TM_MAX_CYCLES cycles within $TM_BUDGET_MIN minutes -> morning report -> backup.
+# Visibility: STATUS.md is regenerated and pushed (debounced, never fails the tick) at tick start, at every task stage
+# (from inside `tm cycle`) and at tick end; done/blocked tasks of projects in config `publish:` get their tm/<id>
+# branch pushed and (done only) a draft PR.
+# Planning (generating new tasks from the goal plan) is done by the orchestrating agent, not this script.
+set -uo pipefail
+here=$(dirname "$(readlink -f "$0")")
+max=${TM_MAX_CYCLES:-3}
+budget=${TM_BUDGET_MIN:-100}
+start=$(date +%s)
+"$here/tm" event tick_start max="$max" budget="$budget" >/dev/null 2>&1 || true
+"$here/tm" quota probe
+"$here/tm" status --push --reason "tick start" >/dev/null 2>&1 || true
+# keep registered project clones current: fast-forward only, clean trees only, never push
+projects_root=${TM_PROJECTS:-$HOME/tm-projects}
+if [[ -d "$projects_root" ]]; then
+  for d in "$projects_root"/*/; do
+    [[ -d "$d" ]] || continue
+    git -C "$d" remote get-url origin >/dev/null 2>&1 || continue
+    if [[ -n $(git -C "$d" status --porcelain 2>/dev/null) ]]; then echo "sync: $(basename "$d") dirty, skipped"; continue; fi
+    if timeout 90 git -C "$d" fetch -q origin && git -C "$d" merge -q --ff-only '@{u}' 2>/dev/null; then
+      echo "sync: $(basename "$d") at $(git -C "$d" describe --tags --always 2>/dev/null)"
+    else
+      echo "sync: $(basename "$d") fetch/fast-forward failed, using local HEAD"
+    fi
+  done
+fi
+for _ in $(seq 1 "$max"); do
+  (( $(date +%s) - start > budget * 60 )) && { echo "time budget reached"; break; }
+  out=$("$here/tm" cycle 2>&1); rc=$?
+  echo "$out"
+  grep -qE '^queue: ' <<<"$out" && break          # idle, or every ready task is waiting on quota
+  [[ $rc -ne 0 && $rc -ne 2 ]] && break           # lock held or unexpected error
+done
+"$here/tm" report
+"$here/tm" publish 2>&1 | sed 's/^/publish: /' || true      # catch-up: branches/draft PRs a cycle could not push
+"$here/tm" status --push --reason "tick end" || true
+"$here/tm" event tick_end >/dev/null 2>&1 || true
+[[ "${TM_NO_BACKUP:-0}" == 1 ]] || "$here/backup"
